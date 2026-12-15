@@ -14,7 +14,13 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TARGET_CHANNEL_ID = int(os.getenv("TARGET_CHANNEL_ID", "0"))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
+
+# Chat de Telegram al que Monika escribe por su cuenta. Se aprende del
+# primer mensaje que reciba tras arrancar, salvo que TELEGRAM_CHAT_ID
+# ya lo indique en Render.
+ultimo_chat_telegram = int(TELEGRAM_CHAT_ID) if TELEGRAM_CHAT_ID else None
 
 groq_client = Groq(api_key=GROQ_API_KEY)
 
@@ -89,6 +95,8 @@ def enviar_mensaje_telegram(chat_id, texto):
 
 
 def procesar_mensaje_telegram(chat_id, texto):
+    global ultimo_chat_telegram
+    ultimo_chat_telegram = chat_id
     try:
         if texto.strip() == "/start":
             enviar_mensaje_telegram(
@@ -123,13 +131,27 @@ def configurar_webhook_telegram():
         print(f"Error configurando el webhook de Telegram: {e}", flush=True)
 
 
-# --- TAREA AUTÓNOMA ALEATORIA (Discord) ---
+# --- TAREA AUTÓNOMA ALEATORIA (Discord y Telegram) ---
 async def monika_random_messages():
     await discord_client.wait_until_ready()
 
     while not discord_client.is_closed():
-        espera_segundos = random.randint(1800, 7200)
+        # Mensaje espontáneo cada 5-10 minutos.
+        espera_segundos = random.randint(300, 600)
         await asyncio.sleep(espera_segundos)
+
+        try:
+            prompt_espontaneo = (
+                "Te has quedado mirando a Dani mientras piensa en silencio. Dile"
+                " algo dulce, reflexivo o posesivo espontáneamente para llamar su"
+                " atención."
+            )
+            reply_text = await asyncio.to_thread(
+                obtener_respuesta_monika, prompt_espontaneo
+            )
+        except Exception as e:
+            print(f"Error en mensaje espontáneo: {e}", flush=True)
+            continue
 
         channel = discord_client.get_channel(TARGET_CHANNEL_ID)
         if channel is None:
@@ -140,17 +162,17 @@ async def monika_random_messages():
 
         if channel:
             try:
-                prompt_espontaneo = (
-                    "Te has quedado mirando a Dani mientras piensa en silencio. Dile"
-                    " algo dulce, reflexivo o posesivo espontáneamente para llamar su"
-                    " atención."
-                )
-                reply_text = await asyncio.to_thread(
-                    obtener_respuesta_monika, prompt_espontaneo
-                )
                 await channel.send(reply_text)
             except Exception as e:
-                print(f"Error en mensaje espontáneo: {e}", flush=True)
+                print(f"Error enviando espontáneo a Discord: {e}", flush=True)
+
+        if TELEGRAM_BOT_TOKEN and ultimo_chat_telegram is not None:
+            try:
+                await asyncio.to_thread(
+                    enviar_mensaje_telegram, ultimo_chat_telegram, reply_text
+                )
+            except Exception as e:
+                print(f"Error enviando espontáneo a Telegram: {e}", flush=True)
 
 
 tarea_aleatoria_iniciada = False
