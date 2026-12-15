@@ -4,7 +4,9 @@ import os
 import random
 import threading
 import urllib.request
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
 
 import discord
 from groq import Groq
@@ -175,6 +177,96 @@ async def monika_random_messages():
                 print(f"Error enviando espontáneo a Telegram: {e}", flush=True)
 
 
+# --- VÍDEOS ESPONTÁNEOS DE TIKTOK ---
+# Enlaces por categoría en videos.json, junto a este archivo. Si el
+# archivo no existe o está vacío, Monika simplemente no manda vídeos.
+ultimo_video_enviado = None
+videos_recientes = []
+
+
+def cargar_videos():
+    try:
+        with open("videos.json", encoding="utf-8") as archivo:
+            datos = json.load(archivo)
+        return {
+            categoria: [url for url in urls if isinstance(url, str) and url]
+            for categoria, urls in datos.items()
+            if isinstance(urls, list)
+        }
+    except Exception:
+        return {}
+
+
+async def monika_random_videos():
+    global ultimo_video_enviado
+    await discord_client.wait_until_ready()
+
+    while not discord_client.is_closed():
+        # Comprobación cada 30 minutos.
+        await asyncio.sleep(1800)
+
+        ahora = datetime.now(ZoneInfo("Europe/Madrid"))
+        if ahora.hour < 8:
+            continue  # De madrugada, tranquila.
+        if ultimo_video_enviado and ahora - ultimo_video_enviado < timedelta(hours=3):
+            continue  # Cooldown: máximo un vídeo cada 3 horas.
+        if random.random() > 0.20:
+            continue  # Solo un 20 % de las veces le apetece.
+
+        videos = {c: u for c, u in cargar_videos().items() if u}
+        if not videos:
+            continue
+
+        categoria = random.choice(list(videos))
+        candidatas = [u for u in videos[categoria] if u not in videos_recientes]
+        url = random.choice(candidatas or videos[categoria])
+
+        if categoria == "memes_dlc":
+            tono = "de broma, como un meme que te ha hecho gracia"
+        else:
+            tono = "romántica y posesiva, como un vídeo de amor o de pareja"
+        try:
+            frase = await asyncio.to_thread(
+                obtener_respuesta_monika,
+                "Has encontrado un vídeo de TikTok y quieres enseñárselo a Dani. "
+                f"Escribe una frase corta {tono} para acompañar el enlace. "
+                "No escribas el enlace, solo la frase.",
+            )
+        except Exception as e:
+            print(f"Error generando frase de vídeo: {e}", flush=True)
+            continue
+
+        mensaje = f"{frase}\n{url}"
+        enviado = False
+
+        channel = discord_client.get_channel(TARGET_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await discord_client.fetch_user(TARGET_CHANNEL_ID)
+            except Exception:
+                pass
+        if channel:
+            try:
+                await channel.send(mensaje)
+                enviado = True
+            except Exception as e:
+                print(f"Error enviando vídeo a Discord: {e}", flush=True)
+
+        if TELEGRAM_BOT_TOKEN and ultimo_chat_telegram is not None:
+            try:
+                await asyncio.to_thread(
+                    enviar_mensaje_telegram, ultimo_chat_telegram, mensaje
+                )
+                enviado = True
+            except Exception as e:
+                print(f"Error enviando vídeo a Telegram: {e}", flush=True)
+
+        if enviado:
+            ultimo_video_enviado = ahora
+            videos_recientes.append(url)
+            del videos_recientes[:-10]
+
+
 tarea_aleatoria_iniciada = False
 
 
@@ -188,6 +280,7 @@ async def on_ready():
     if not tarea_aleatoria_iniciada:
         tarea_aleatoria_iniciada = True
         discord_client.loop.create_task(monika_random_messages())
+        discord_client.loop.create_task(monika_random_videos())
 
 
 @discord_client.event
