@@ -9,7 +9,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TARGET_CHANNEL_ID = int(os.getenv("TARGET_CHANNEL_ID", "0"))
-ºgroq_client = Groq(api_key=GROQ_API_KEY)
+groq_client = Groq(api_key=GROQ_API_KEY)
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -59,7 +59,7 @@ async def monika_random_messages():
         reply_text = completion.choices[0].message.content
         await channel.send(reply_text)
       except Exception as e:
-        print(f"Error en mensaje espontáneo: {e}")
+        print(f"Error en mensaje espontáneo: {e}", flush=True)
 
 
 @discord_client.event
@@ -87,7 +87,7 @@ async def on_message(message):
       await message.channel.send(reply_text)
 
     except Exception as e:
-      print(f"Error detallado: {e}")
+      print(f"Error detallado: {e}", flush=True)
       await message.channel.send("Error al conectar con mi mente...")
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
