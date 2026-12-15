@@ -136,8 +136,8 @@ async def monika_random_messages():
     await discord_client.wait_until_ready()
 
     while not discord_client.is_closed():
-        # Mensaje espontáneo cada 5-10 minutos.
-        espera_segundos = random.randint(300, 600)
+        # Mensaje espontáneo cada 5-20 minutos.
+        espera_segundos = random.randint(300, 1200)
         await asyncio.sleep(espera_segundos)
 
         try:
