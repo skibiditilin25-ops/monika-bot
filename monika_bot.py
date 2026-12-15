@@ -18,6 +18,8 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
 # Chat de Telegram al que Monika escribe por su cuenta. Se aprende del
 # primer mensaje que reciba tras arrancar, salvo que TELEGRAM_CHAT_ID
@@ -42,10 +44,77 @@ Reglas de personalidad:
 """
 
 # Historial corto por conversación, separado por plataforma.
-# Se guarda en memoria: se reinicia cuando Render reinicia el servicio.
+# Si Supabase está configurado, el estado se guarda fuera de Render y
+# sobrevive a los reinicios; si no, vive solo en memoria.
 historiales = {}
 historiales_lock = threading.Lock()
 MAX_HISTORIAL = 20
+
+
+def _supabase_peticion(metodo, datos=None):
+    peticion = urllib.request.Request(
+        f"{SUPABASE_URL.rstrip('/')}/rest/v1/monika_estado",
+        data=json.dumps(datos).encode("utf-8") if datos is not None else None,
+        headers={
+            "apikey": SUPABASE_KEY,
+            "Authorization": f"Bearer {SUPABASE_KEY}",
+            "Content-Type": "application/json",
+            "Prefer": "resolution=merge-duplicates",
+        },
+        method=metodo,
+    )
+    with urllib.request.urlopen(peticion, timeout=15) as respuesta:
+        cuerpo = respuesta.read().decode("utf-8")
+        return json.loads(cuerpo) if cuerpo else None
+
+
+def guardar_estado():
+    """Guarda historiales, chat de Telegram y vídeos recientes en Supabase."""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return
+    try:
+        with historiales_lock:
+            estado = {
+                "historiales": historiales,
+                "ultimo_chat_telegram": ultimo_chat_telegram,
+                "videos_recientes": list(globals().get("videos_recientes", [])),
+                "ultimo_video_enviado": (
+                    globals()["ultimo_video_enviado"].isoformat()
+                    if globals().get("ultimo_video_enviado")
+                    else None
+                ),
+            }
+        _supabase_peticion(
+            "POST", [{"clave": "estado", "valor": estado}]
+        )
+    except Exception as e:
+        print(f"Error guardando estado en Supabase: {e}", flush=True)
+
+
+def cargar_estado():
+    """Recupera el estado guardado al arrancar, si Supabase está activo."""
+    global ultimo_chat_telegram, ultimo_video_enviado
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return
+    try:
+        filas = _supabase_peticion("GET")
+        for fila in filas or []:
+            if fila.get("clave") != "estado":
+                continue
+            estado = fila.get("valor") or {}
+            with historiales_lock:
+                historiales.update(estado.get("historiales") or {})
+            if estado.get("ultimo_chat_telegram") is not None:
+                ultimo_chat_telegram = estado["ultimo_chat_telegram"]
+            if estado.get("videos_recientes"):
+                videos_recientes[:] = estado["videos_recientes"]
+            if estado.get("ultimo_video_enviado"):
+                ultimo_video_enviado = datetime.fromisoformat(
+                    estado["ultimo_video_enviado"]
+                )
+            print("Memoria de Monika recuperada de Supabase.", flush=True)
+    except Exception as e:
+        print(f"Error cargando estado de Supabase: {e}", flush=True)
 
 
 def obtener_respuesta_monika(mensaje, clave_historial=None):
@@ -70,6 +139,7 @@ def obtener_respuesta_monika(mensaje, clave_historial=None):
             historial.append({"role": "user", "content": mensaje})
             historial.append({"role": "assistant", "content": respuesta})
             del historial[:-MAX_HISTORIAL]
+        threading.Thread(target=guardar_estado, daemon=True).start()
 
     return respuesta
 
@@ -98,7 +168,9 @@ def enviar_mensaje_telegram(chat_id, texto):
 
 def procesar_mensaje_telegram(chat_id, texto):
     global ultimo_chat_telegram
-    ultimo_chat_telegram = chat_id
+    if ultimo_chat_telegram != chat_id:
+        ultimo_chat_telegram = chat_id
+        threading.Thread(target=guardar_estado, daemon=True).start()
     try:
         if texto.strip() == "/start":
             enviar_mensaje_telegram(
@@ -229,6 +301,7 @@ def preparar_mensaje_video():
     )
     videos_recientes.append(url)
     del videos_recientes[:-10]
+    threading.Thread(target=guardar_estado, daemon=True).start()
     return f"{frase}\n{url}"
 
 
@@ -300,6 +373,7 @@ async def monika_random_videos():
             ultimo_video_enviado = ahora
             videos_recientes.append(url)
             del videos_recientes[:-10]
+            threading.Thread(target=guardar_estado, daemon=True).start()
 
 
 tarea_aleatoria_iniciada = False
@@ -395,6 +469,7 @@ def run_web_server():
     server.serve_forever()
 
 
+threading.Thread(target=cargar_estado, daemon=True).start()
 threading.Thread(target=run_web_server, daemon=True).start()
 threading.Thread(target=configurar_webhook_telegram, daemon=True).start()
 
