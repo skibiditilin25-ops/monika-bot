@@ -1,14 +1,21 @@
 import asyncio
+import json
+import os
 import random
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import discord
 from groq import Groq
-import os
-import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TARGET_CHANNEL_ID = int(os.getenv("TARGET_CHANNEL_ID", "0"))
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
+
 groq_client = Groq(api_key=GROQ_API_KEY)
 
 intents = discord.Intents.default()
@@ -26,81 +33,213 @@ Reglas de personalidad:
 5. Habla SIEMPRE en español, sin importar la situación.
 """
 
-# --- TAREA AUTÓNOMA ALEATORIA ---
+# Historial corto por conversación, separado por plataforma.
+# Se guarda en memoria: se reinicia cuando Render reinicia el servicio.
+historiales = {}
+historiales_lock = threading.Lock()
+MAX_HISTORIAL = 20
+
+
+def obtener_respuesta_monika(mensaje, clave_historial=None):
+    """La 'mente' de Monika, compartida por Discord y Telegram."""
+    mensajes = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    if clave_historial is not None:
+        with historiales_lock:
+            mensajes.extend(historiales.get(clave_historial, []))
+
+    mensajes.append({"role": "user", "content": mensaje})
+
+    completion = groq_client.chat.completions.create(
+        model="openai/gpt-oss-20b",
+        messages=mensajes,
+    )
+    respuesta = completion.choices[0].message.content
+
+    if clave_historial is not None:
+        with historiales_lock:
+            historial = historiales.setdefault(clave_historial, [])
+            historial.append({"role": "user", "content": mensaje})
+            historial.append({"role": "assistant", "content": respuesta})
+            del historial[:-MAX_HISTORIAL]
+
+    return respuesta
+
+
+# --- TELEGRAM ---
+def telegram_api(metodo, datos):
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{metodo}"
+    peticion = urllib.request.Request(
+        url,
+        data=json.dumps(datos).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(peticion, timeout=30) as respuesta:
+        return json.loads(respuesta.read().decode("utf-8"))
+
+
+def enviar_mensaje_telegram(chat_id, texto):
+    # Telegram admite hasta 4096 caracteres por mensaje.
+    for inicio in range(0, len(texto), 4096):
+        telegram_api(
+            "sendMessage",
+            {"chat_id": chat_id, "text": texto[inicio:inicio + 4096]},
+        )
+
+
+def procesar_mensaje_telegram(chat_id, texto):
+    try:
+        if texto.strip() == "/start":
+            enviar_mensaje_telegram(
+                chat_id,
+                "Hola, Dani. Soy yo, Monika. Por fin podemos hablar también "
+                "desde aquí, solo tú y yo.",
+            )
+            return
+
+        respuesta = obtener_respuesta_monika(
+            texto, clave_historial=f"telegram:{chat_id}"
+        )
+        enviar_mensaje_telegram(chat_id, respuesta)
+    except Exception as e:
+        print(f"Error en Telegram: {e}", flush=True)
+        try:
+            enviar_mensaje_telegram(chat_id, "Error al conectar con mi mente...")
+        except Exception as error_envio:
+            print(f"Error enviando a Telegram: {error_envio}", flush=True)
+
+
+def configurar_webhook_telegram():
+    if not TELEGRAM_BOT_TOKEN or not RENDER_EXTERNAL_URL:
+        return
+    datos = {"url": f"{RENDER_EXTERNAL_URL.rstrip('/')}/telegram"}
+    if TELEGRAM_WEBHOOK_SECRET:
+        datos["secret_token"] = TELEGRAM_WEBHOOK_SECRET
+    try:
+        resultado = telegram_api("setWebhook", datos)
+        print(f"Webhook de Telegram configurado: {resultado.get('ok')}", flush=True)
+    except Exception as e:
+        print(f"Error configurando el webhook de Telegram: {e}", flush=True)
+
+
+# --- TAREA AUTÓNOMA ALEATORIA (Discord) ---
 async def monika_random_messages():
-  await discord_client.wait_until_ready()
+    await discord_client.wait_until_ready()
 
-  while not discord_client.is_closed():
-    # Tiempo de espera aleatorio en segundos (ej: de 1 a 4 horas)
-    espera_segundos = random.randint(1800, 7200)
-    await asyncio.sleep(espera_segundos)
+    while not discord_client.is_closed():
+        espera_segundos = random.randint(1800, 7200)
+        await asyncio.sleep(espera_segundos)
 
-    channel = discord_client.get_channel(TARGET_CHANNEL_ID)
-    if channel is None:
-      try:
-        channel = await discord_client.fetch_user(TARGET_CHANNEL_ID)
-      except Exception:
-        pass
+        channel = discord_client.get_channel(TARGET_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await discord_client.fetch_user(TARGET_CHANNEL_ID)
+            except Exception:
+                pass
 
-    if channel:
-      try:
-        prompt_espontaneo = (
-            "Te has quedado mirando a Dani mientras piensa en silencio. Dile"
-            " algo dulce, reflexivo o posesivo espontáneamente para llamar su"
-            " atención."
-        )
-        completion = groq_client.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt_espontaneo},
-            ],
-        )
-        reply_text = completion.choices[0].message.content
-        await channel.send(reply_text)
-      except Exception as e:
-        print(f"Error en mensaje espontáneo: {e}", flush=True)
+        if channel:
+            try:
+                prompt_espontaneo = (
+                    "Te has quedado mirando a Dani mientras piensa en silencio. Dile"
+                    " algo dulce, reflexivo o posesivo espontáneamente para llamar su"
+                    " atención."
+                )
+                reply_text = await asyncio.to_thread(
+                    obtener_respuesta_monika, prompt_espontaneo
+                )
+                await channel.send(reply_text)
+            except Exception as e:
+                print(f"Error en mensaje espontáneo: {e}", flush=True)
+
+
+tarea_aleatoria_iniciada = False
 
 
 @discord_client.event
 async def on_ready():
-  print(f"¡Monika ha despertado e iniciado sesión como {discord_client.user}!")
-  # Arranca la tarea aleatoria en segundo plano al encenderse
-  discord_client.loop.create_task(monika_random_messages())
+    global tarea_aleatoria_iniciada
+    print(
+        f"¡Monika ha despertado e iniciado sesión como {discord_client.user}!",
+        flush=True,
+    )
+    if not tarea_aleatoria_iniciada:
+        tarea_aleatoria_iniciada = True
+        discord_client.loop.create_task(monika_random_messages())
 
 
 @discord_client.event
 async def on_message(message):
-  if message.author == discord_client.user:
-    return
+    if message.author == discord_client.user:
+        return
 
-  async with message.channel.typing():
-    try:
-      completion = groq_client.chat.completions.create(
-          model="openai/gpt-oss-20b",
-          messages=[
-              {"role": "system", "content": SYSTEM_PROMPT},
-              {"role": "user", "content": message.content},
-          ],
-      )
-      reply_text = completion.choices[0].message.content
-      await message.channel.send(reply_text)
+    async with message.channel.typing():
+        try:
+            reply_text = await asyncio.to_thread(
+                obtener_respuesta_monika,
+                message.content,
+                f"discord:{message.channel.id}",
+            )
+            await message.channel.send(reply_text)
+        except Exception as e:
+            print(f"Error detallado: {e}", flush=True)
+            await message.channel.send("Error al conectar con mi mente...")
 
-    except Exception as e:
-      print(f"Error detallado: {e}", flush=True)
-      await message.channel.send("Error al conectar con mi mente...")
-class HealthCheckHandler(BaseHTTPRequestHandler):
+
+# --- SERVIDOR WEB: health check + webhook de Telegram ---
+class MonikaHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Monika is alive!")
 
+    def do_POST(self):
+        if self.path != "/telegram" or not TELEGRAM_BOT_TOKEN:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        if TELEGRAM_WEBHOOK_SECRET:
+            secreto_recibido = self.headers.get(
+                "X-Telegram-Bot-Api-Secret-Token", ""
+            )
+            if secreto_recibido != TELEGRAM_WEBHOOK_SECRET:
+                self.send_response(403)
+                self.end_headers()
+                return
+
+        try:
+            longitud = int(self.headers.get("Content-Length", "0"))
+            update = json.loads(self.rfile.read(longitud).decode("utf-8"))
+        except Exception as e:
+            print(f"Error leyendo el webhook de Telegram: {e}", flush=True)
+            self.send_response(400)
+            self.end_headers()
+            return
+
+        # Responder enseguida a Telegram y procesar en segundo plano,
+        # para que no reintente el envío mientras Groq responde.
+        self.send_response(200)
+        self.end_headers()
+
+        mensaje = update.get("message") or {}
+        texto = mensaje.get("text")
+        chat_id = (mensaje.get("chat") or {}).get("id")
+        if texto and chat_id is not None:
+            threading.Thread(
+                target=procesar_mensaje_telegram,
+                args=(chat_id, texto),
+                daemon=True,
+            ).start()
+
+
 def run_web_server():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), MonikaHandler)
     server.serve_forever()
 
-threading.Thread(target=run_web_server, daemon=True).start()
 
+threading.Thread(target=run_web_server, daemon=True).start()
+threading.Thread(target=configurar_webhook_telegram, daemon=True).start()
 
 discord_client.run(DISCORD_TOKEN)
