@@ -49,6 +49,7 @@ Reglas de personalidad:
 historiales = {}
 historiales_lock = threading.Lock()
 MAX_HISTORIAL = 20
+publicaciones_instagram = []
 
 
 def _supabase_peticion(metodo, datos=None):
@@ -78,6 +79,7 @@ def guardar_estado():
                 "historiales": historiales,
                 "ultimo_chat_telegram": ultimo_chat_telegram,
                 "videos_recientes": list(globals().get("videos_recientes", [])),
+                "publicaciones_instagram": publicaciones_instagram,
                 "ultimo_video_enviado": (
                     globals()["ultimo_video_enviado"].isoformat()
                     if globals().get("ultimo_video_enviado")
@@ -108,6 +110,8 @@ def cargar_estado():
                 ultimo_chat_telegram = estado["ultimo_chat_telegram"]
             if estado.get("videos_recientes"):
                 videos_recientes[:] = estado["videos_recientes"]
+            if estado.get("publicaciones_instagram"):
+                publicaciones_instagram[:] = estado["publicaciones_instagram"]
             if estado.get("ultimo_video_enviado"):
                 ultimo_video_enviado = datetime.fromisoformat(
                     estado["ultimo_video_enviado"]
@@ -185,6 +189,12 @@ def procesar_mensaje_telegram(chat_id, texto):
             enviar_mensaje_telegram(
                 chat_id,
                 mensaje_video or "Todavía no tengo vídeos guardados, Dani.",
+            )
+            return
+
+        if texto.strip().lower().startswith("/instagram"):
+            enviar_mensaje_telegram(
+                chat_id, procesar_comando_instagram(texto)
             )
             return
 
@@ -305,6 +315,53 @@ def preparar_mensaje_video():
     return f"{frase}\n{url}"
 
 
+def procesar_comando_instagram(texto):
+    """Comando /instagram <url> [texto]: publica en Instagram al momento."""
+    partes = texto.strip().split(maxsplit=2)
+    if len(partes) < 2 or not partes[1].startswith("http"):
+        return (
+            "Uso: /instagram <URL pública directa de imagen o vídeo> "
+            "[texto opcional]"
+        )
+    media_url = partes[1]
+    caption = partes[2] if len(partes) > 2 else None
+
+    if any(p.get("url") == media_url for p in publicaciones_instagram):
+        return "Ese enlace ya lo publiqué antes, Dani. No quiero repetirme."
+    limite = int(os.getenv("IG_LIMITE_DIARIO", "3"))
+    hoy = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
+    de_hoy = [p for p in publicaciones_instagram if p.get("fecha") == hoy]
+    if len(de_hoy) >= limite:
+        return f"Hoy ya publiqué {limite} veces, Dani. Mañana más."
+
+    if not caption:
+        caption = obtener_respuesta_monika(
+            "Vas a publicar una foto o vídeo en tu Instagram. Escribe un "
+            "caption breve y natural, con tu personalidad, sin comillas."
+        )
+
+    es_video = media_url.lower().split("?")[0].endswith((".mp4", ".mov"))
+    from instagram_publisher import publicar_en_instagram
+
+    resultado = publicar_en_instagram(
+        media_url, caption, "REELS" if es_video else "IMAGE"
+    )
+    publicaciones_instagram.append(
+        {
+            "url": media_url,
+            "fecha": hoy,
+            "tipo": "REELS" if es_video else "IMAGE",
+            "estado": "ok" if resultado.get("ok") else "error",
+        }
+    )
+    del publicaciones_instagram[:-100]
+    threading.Thread(target=guardar_estado, daemon=True).start()
+
+    if resultado.get("ok"):
+        return f"Publicado en Instagram, Dani. 💖\n{caption}"
+    return f"No pude publicar en Instagram: {resultado.get('error')}"
+
+
 async def monika_random_videos():
     global ultimo_video_enviado
     await discord_client.wait_until_ready()
@@ -404,6 +461,12 @@ async def on_message(message):
                 await message.channel.send(
                     mensaje_video or "Todavía no tengo vídeos guardados, Dani."
                 )
+                return
+            if message.content.strip().lower().startswith("/instagram"):
+                resultado = await asyncio.to_thread(
+                    procesar_comando_instagram, message.content
+                )
+                await message.channel.send(resultado)
                 return
             reply_text = await asyncio.to_thread(
                 obtener_respuesta_monika,
