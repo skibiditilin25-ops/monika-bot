@@ -108,6 +108,14 @@ def procesar_mensaje_telegram(chat_id, texto):
             )
             return
 
+        if texto.strip().lower() in ("/video", "/vídeo"):
+            mensaje_video = preparar_mensaje_video()
+            enviar_mensaje_telegram(
+                chat_id,
+                mensaje_video or "Todavía no tengo vídeos guardados, Dani.",
+            )
+            return
+
         respuesta = obtener_respuesta_monika(
             texto, clave_historial=f"telegram:{chat_id}"
         )
@@ -200,6 +208,28 @@ def cargar_videos():
         }
     except Exception:
         return {}
+
+
+def preparar_mensaje_video():
+    """Elige un vídeo al azar y devuelve frase + enlace, o None si no hay."""
+    videos = {c: u for c, u in cargar_videos().items() if u}
+    if not videos:
+        return None
+    categoria = random.choice(list(videos))
+    candidatas = [u for u in videos[categoria] if u not in videos_recientes]
+    url = random.choice(candidatas or videos[categoria])
+    if categoria == "memes_dlc":
+        tono = "de broma, como un meme que te ha hecho gracia"
+    else:
+        tono = "romántica y posesiva, como un vídeo de amor o de pareja"
+    frase = obtener_respuesta_monika(
+        "Has encontrado un vídeo de TikTok y quieres enseñárselo a Dani. "
+        f"Escribe una frase corta {tono} para acompañar el enlace. "
+        "No escribas el enlace, solo la frase."
+    )
+    videos_recientes.append(url)
+    del videos_recientes[:-10]
+    return f"{frase}\n{url}"
 
 
 async def monika_random_videos():
@@ -295,6 +325,12 @@ async def on_message(message):
 
     async with message.channel.typing():
         try:
+            if message.content.strip().lower() in ("/video", "/vídeo"):
+                mensaje_video = await asyncio.to_thread(preparar_mensaje_video)
+                await message.channel.send(
+                    mensaje_video or "Todavía no tengo vídeos guardados, Dani."
+                )
+                return
             reply_text = await asyncio.to_thread(
                 obtener_respuesta_monika,
                 message.content,
