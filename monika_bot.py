@@ -3,6 +3,7 @@ import json
 import os
 import random
 import threading
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -557,8 +558,11 @@ def buscar_reel_hashtag(etiqueta):
     def get(ruta, params):
         params = dict(params, access_token=INSTAGRAM_ACCESS_TOKEN)
         url = f"https://graph.facebook.com/{version}/{ruta}?{urllib.parse.urlencode(params)}"
-        with urllib.request.urlopen(url, timeout=30) as r:
-            return json.loads(r.read().decode())
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(e.read().decode()[:1000])
     datos = get("ig_hashtag_search", {"user_id": INSTAGRAM_USER_ID, "q": etiqueta.lstrip('#')})
     if not datos.get("data"):
         return None
