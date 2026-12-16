@@ -275,26 +275,29 @@ async def monika_random_messages():
             print(f"Error en mensaje espontáneo: {e}", flush=True)
             continue
 
-        channel = discord_client.get_channel(TARGET_CHANNEL_ID)
-        if channel is None:
-            try:
-                channel = await discord_client.fetch_user(TARGET_CHANNEL_ID)
-            except Exception:
-                pass
-
-        if channel:
-            try:
-                await channel.send(reply_text)
-            except Exception as e:
-                print(f"Error enviando espontáneo a Discord: {e}", flush=True)
-
+        # Solo una plataforma cada vez: Discord o Telegram, no las dos.
+        plataformas = ["discord"]
         if TELEGRAM_BOT_TOKEN and ultimo_chat_telegram is not None:
+            plataformas.append("telegram")
+        if random.choice(plataformas) == "telegram":
             try:
                 await asyncio.to_thread(
                     enviar_mensaje_telegram, ultimo_chat_telegram, reply_text
                 )
             except Exception as e:
                 print(f"Error enviando espontáneo a Telegram: {e}", flush=True)
+        else:
+            channel = discord_client.get_channel(TARGET_CHANNEL_ID)
+            if channel is None:
+                try:
+                    channel = await discord_client.fetch_user(TARGET_CHANNEL_ID)
+                except Exception:
+                    pass
+            if channel:
+                try:
+                    await channel.send(reply_text)
+                except Exception as e:
+                    print(f"Error enviando espontáneo a Discord: {e}", flush=True)
 
 
 # --- VÍDEOS ESPONTÁNEOS DE TIKTOK ---
