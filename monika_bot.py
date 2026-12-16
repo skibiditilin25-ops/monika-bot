@@ -243,12 +243,12 @@ async def monika_random_messages():
 
     primera_vez = True
     while not discord_client.is_closed():
-        # El primero llega pronto tras arrancar; después, cada 5-20 minutos.
+        # El primero llega pronto tras arrancar; después, cada 1-2 horas.
         if primera_vez:
             espera_segundos = random.randint(60, 180)
             primera_vez = False
         else:
-            espera_segundos = random.randint(300, 1200)
+            espera_segundos = random.randint(3600, 7200)
         await asyncio.sleep(espera_segundos)
 
         # Pausa de espontáneos (Europe/Madrid): 22:00-07:30 y 08:15-14:45,
