@@ -131,10 +131,24 @@ def obtener_respuesta_monika(mensaje, clave_historial=None):
 
     mensajes.append({"role": "user", "content": mensaje})
 
-    completion = groq_client.chat.completions.create(
-        model="openai/gpt-oss-20b",
-        messages=mensajes,
-    )
+    # Si un modelo agota su cuota diaria gratuita (429), prueba el siguiente.
+    modelos = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+    ultimo_error = None
+    completion = None
+    for modelo in modelos:
+        try:
+            completion = groq_client.chat.completions.create(
+                model=modelo,
+                messages=mensajes,
+            )
+            break
+        except Exception as e:
+            ultimo_error = e
+            if "429" not in str(e) and "rate_limit" not in str(e):
+                raise
+            print(f"Cuota agotada en {modelo}, probando otro modelo...", flush=True)
+    if completion is None:
+        raise ultimo_error
     respuesta = completion.choices[0].message.content
 
     if clave_historial is not None:
