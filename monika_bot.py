@@ -582,6 +582,10 @@ class MonikaHandler(BaseHTTPRequestHandler):
                 self.wfile.write(parametros.get("hub.challenge", [""])[0].encode())
                 return
             self.send_response(403); self.end_headers(); return
+        if ruta.path == "/privacy":
+            self.send_response(200); self.end_headers()
+            self.wfile.write("Monika es un bot personal. Solo usa los mensajes que recibe para responder y no vende ni comparte datos personales.".encode())
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Monika is alive!")
