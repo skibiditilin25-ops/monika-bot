@@ -251,6 +251,13 @@ async def monika_random_messages():
             espera_segundos = random.randint(300, 1200)
         await asyncio.sleep(espera_segundos)
 
+        # Pausa de espontáneos (Europe/Madrid): 22:00-07:30 y 08:15-14:45,
+        # para no gastar la cuota gratuita de Groq mientras Daniela duerme o está en clase.
+        ahora = datetime.now(ZoneInfo("Europe/Madrid"))
+        minutos = ahora.hour * 60 + ahora.minute
+        if minutos >= 22 * 60 or minutos < 7 * 60 + 30 or 8 * 60 + 15 <= minutos < 14 * 60 + 45:
+            continue
+
         try:
             prompt_espontaneo = (
                 "Te has quedado mirando a Dani mientras piensa en silencio. Dile"
