@@ -535,13 +535,37 @@ def procesar_mensaje_instagram(remitente, texto):
         ultimo_instagram = remitente
         threading.Thread(target=guardar_estado, daemon=True).start()
     try:
-        if texto.strip().lower() in ("/reel", "/video", "/vídeo"):
-            enviar_mensaje_instagram(remitente, preparar_mensaje_video() or "Todavía no tengo vídeos guardados, Dani.")
+        if texto.strip().lower().startswith(("/reel", "/video", "/vídeo")):
+            partes = texto.strip().split()
+            enlace = None
+            if len(partes) > 1:
+                try:
+                    enlace = buscar_reel_hashtag(partes[1])
+                except Exception as e:
+                    print(f"Error buscando reel por hashtag: {e}", flush=True)
+            enviar_mensaje_instagram(remitente, enlace or preparar_mensaje_video() or "Todavía no tengo vídeos guardados, Dani.")
             return
         respuesta = obtener_respuesta_monika(texto, clave_historial=f"instagram:{remitente}")
         enviar_mensaje_instagram(remitente, respuesta)
     except Exception as e:
         print(f"Error en Instagram DM: {e}", flush=True)
+
+
+def buscar_reel_hashtag(etiqueta):
+    import urllib.parse
+    version = os.getenv("IG_GRAPH_VERSION", "v21.0")
+    def get(ruta, params):
+        params = dict(params, access_token=INSTAGRAM_ACCESS_TOKEN)
+        url = f"https://graph.facebook.com/{version}/{ruta}?{urllib.parse.urlencode(params)}"
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return json.loads(r.read().decode())
+    datos = get("ig_hashtag_search", {"user_id": INSTAGRAM_USER_ID, "q": etiqueta.lstrip('#')})
+    if not datos.get("data"):
+        return None
+    hid = datos["data"][0]["id"]
+    medios = get(f"{hid}/recent_media", {"user_id": INSTAGRAM_USER_ID, "fields": "permalink,media_type"})
+    enlaces = [m["permalink"] for m in medios.get("data", []) if m.get("permalink")]
+    return random.choice(enlaces) if enlaces else None
 
 # --- SERVIDOR WEB: health check + webhook de Telegram ---
 class MonikaHandler(BaseHTTPRequestHandler):
