@@ -545,6 +545,7 @@ class MonikaHandler(BaseHTTPRequestHandler):
                 print(f"Error leyendo webhook Instagram: {e}", flush=True)
                 self.send_response(400); self.end_headers(); return
             self.send_response(200); self.end_headers()
+            print(f"Evento Instagram recibido: {json.dumps(evento)[:2000]}", flush=True)
             for entrada in evento.get("entry", []):
                 for item in entrada.get("messaging", []):
                     mensaje = item.get("message") or {}
