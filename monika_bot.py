@@ -54,6 +54,7 @@ historiales = {}
 historiales_lock = threading.Lock()
 MAX_HISTORIAL = 20
 publicaciones_instagram = []
+ultimo_instagram = None
 
 
 def _supabase_peticion(metodo, datos=None):
@@ -84,6 +85,7 @@ def guardar_estado():
                 "ultimo_chat_telegram": ultimo_chat_telegram,
                 "videos_recientes": list(globals().get("videos_recientes", [])),
                 "publicaciones_instagram": publicaciones_instagram,
+                "ultimo_instagram": ultimo_instagram,
                 "ultimo_video_enviado": (
                     globals()["ultimo_video_enviado"].isoformat()
                     if globals().get("ultimo_video_enviado")
@@ -99,7 +101,7 @@ def guardar_estado():
 
 def cargar_estado():
     """Recupera el estado guardado al arrancar, si Supabase está activo."""
-    global ultimo_chat_telegram, ultimo_video_enviado
+    global ultimo_chat_telegram, ultimo_video_enviado, ultimo_instagram
     if not SUPABASE_URL or not SUPABASE_KEY:
         return
     try:
@@ -114,6 +116,8 @@ def cargar_estado():
                 ultimo_chat_telegram = estado["ultimo_chat_telegram"]
             if estado.get("videos_recientes"):
                 videos_recientes[:] = estado["videos_recientes"]
+            if estado.get("ultimo_instagram"):
+                ultimo_instagram = estado["ultimo_instagram"]
             if estado.get("publicaciones_instagram"):
                 publicaciones_instagram[:] = estado["publicaciones_instagram"]
             if estado.get("ultimo_video_enviado"):
@@ -279,7 +283,15 @@ async def monika_random_messages():
         plataformas = ["discord"]
         if TELEGRAM_BOT_TOKEN and ultimo_chat_telegram is not None:
             plataformas.append("telegram")
-        if random.choice(plataformas) == "telegram":
+        if INSTAGRAM_ACCESS_TOKEN and ultimo_instagram:
+            plataformas.append("instagram")
+        plataforma = random.choice(plataformas)
+        if plataforma == "instagram":
+            try:
+                await asyncio.to_thread(enviar_mensaje_instagram, ultimo_instagram, reply_text)
+            except Exception as e:
+                print(f"Error enviando espontáneo a Instagram: {e}", flush=True)
+        elif plataforma == "telegram":
             try:
                 await asyncio.to_thread(
                     enviar_mensaje_telegram, ultimo_chat_telegram, reply_text
@@ -518,7 +530,14 @@ def enviar_mensaje_instagram(destinatario, texto):
         return json.loads(respuesta.read().decode("utf-8"))
 
 def procesar_mensaje_instagram(remitente, texto):
+    global ultimo_instagram
+    if ultimo_instagram != remitente:
+        ultimo_instagram = remitente
+        threading.Thread(target=guardar_estado, daemon=True).start()
     try:
+        if texto.strip().lower() in ("/reel", "/video", "/vídeo"):
+            enviar_mensaje_instagram(remitente, preparar_mensaje_video() or "Todavía no tengo vídeos guardados, Dani.")
+            return
         respuesta = obtener_respuesta_monika(texto, clave_historial=f"instagram:{remitente}")
         enviar_mensaje_instagram(remitente, respuesta)
     except Exception as e:
