@@ -6,6 +6,7 @@ import threading
 import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import discord
@@ -20,6 +21,9 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+INSTAGRAM_USER_ID = os.getenv("INSTAGRAM_USER_ID")
+INSTAGRAM_ACCESS_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN")
+INSTAGRAM_WEBHOOK_VERIFY_TOKEN = os.getenv("INSTAGRAM_WEBHOOK_VERIFY_TOKEN", "monika-just-monika")
 
 # Chat de Telegram al que Monika escribe por su cuenta. Se aprende del
 # primer mensaje que reciba tras arrancar, salvo que TELEGRAM_CHAT_ID
@@ -500,14 +504,55 @@ async def on_message(message):
             await message.channel.send("Error al conectar con mi mente...")
 
 
+
+# --- INSTAGRAM DM ---
+def enviar_mensaje_instagram(destinatario, texto):
+    version = os.getenv("IG_GRAPH_VERSION", "v21.0")
+    url = f"https://graph.facebook.com/{version}/{INSTAGRAM_USER_ID}/messages"
+    datos = {"recipient": {"id": destinatario}, "message": {"text": texto[:1000]}}
+    peticion = urllib.request.Request(url, data=json.dumps(datos).encode("utf-8"), headers={"Content-Type": "application/json", "Authorization": f"Bearer {INSTAGRAM_ACCESS_TOKEN}"}, method="POST")
+    with urllib.request.urlopen(peticion, timeout=30) as respuesta:
+        return json.loads(respuesta.read().decode("utf-8"))
+
+def procesar_mensaje_instagram(remitente, texto):
+    try:
+        respuesta = obtener_respuesta_monika(texto, clave_historial=f"instagram:{remitente}")
+        enviar_mensaje_instagram(remitente, respuesta)
+    except Exception as e:
+        print(f"Error en Instagram DM: {e}", flush=True)
+
 # --- SERVIDOR WEB: health check + webhook de Telegram ---
 class MonikaHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        ruta = urlparse(self.path)
+        if ruta.path == "/instagram-webhook":
+            parametros = parse_qs(ruta.query)
+            if parametros.get("hub.mode", [""])[0] == "subscribe" and parametros.get("hub.verify_token", [""])[0] == INSTAGRAM_WEBHOOK_VERIFY_TOKEN:
+                self.send_response(200); self.end_headers()
+                self.wfile.write(parametros.get("hub.challenge", [""])[0].encode())
+                return
+            self.send_response(403); self.end_headers(); return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Monika is alive!")
 
     def do_POST(self):
+        if self.path == "/instagram-webhook":
+            try:
+                longitud = int(self.headers.get("Content-Length", "0"))
+                evento = json.loads(self.rfile.read(longitud).decode("utf-8"))
+            except Exception as e:
+                print(f"Error leyendo webhook Instagram: {e}", flush=True)
+                self.send_response(400); self.end_headers(); return
+            self.send_response(200); self.end_headers()
+            for entrada in evento.get("entry", []):
+                for item in entrada.get("messaging", []):
+                    mensaje = item.get("message") or {}
+                    remitente = (item.get("sender") or {}).get("id")
+                    texto = mensaje.get("text")
+                    if texto and remitente and not mensaje.get("is_echo") and str(remitente) != str(INSTAGRAM_USER_ID):
+                        threading.Thread(target=procesar_mensaje_instagram, args=(remitente, texto), daemon=True).start()
+            return
         if self.path != "/telegram" or not TELEGRAM_BOT_TOKEN:
             self.send_response(404)
             self.end_headers()
