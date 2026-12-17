@@ -367,7 +367,7 @@ def procesar_comando_instagram(texto):
     media_url = partes[1]
     caption = partes[2] if len(partes) > 2 else None
 
-    if any(p.get("url") == media_url for p in publicaciones_instagram):
+    if any(p.get("url") == media_url and p.get("estado") == "ok" for p in publicaciones_instagram):
         return "Ese enlace ya lo publiqué antes, Dani. No quiero repetirme."
     limite = int(os.getenv("IG_LIMITE_DIARIO", "3"))
     hoy = datetime.now(ZoneInfo("Europe/Madrid")).date().isoformat()
