@@ -23,11 +23,17 @@ IG_GRAPH_VERSION = os.getenv("IG_GRAPH_VERSION", "v21.0")
 def _graph(metodo, ruta, datos):
     datos = dict(datos)
     datos["access_token"] = INSTAGRAM_ACCESS_TOKEN
-    peticion = urllib.request.Request(
-        f"https://graph.facebook.com/{IG_GRAPH_VERSION}/{ruta}",
-        data=urllib.parse.urlencode(datos).encode("utf-8"),
-        method=metodo,
-    )
+    url = f"https://graph.facebook.com/{IG_GRAPH_VERSION}/{ruta}"
+    if metodo == "GET":
+        separador = "&" if "?" in url else "?"
+        url += separador + urllib.parse.urlencode(datos)
+        peticion = urllib.request.Request(url, method=metodo)
+    else:
+        peticion = urllib.request.Request(
+            url,
+            data=urllib.parse.urlencode(datos).encode("utf-8"),
+            method=metodo,
+        )
     try:
         with urllib.request.urlopen(peticion, timeout=60) as respuesta:
             return json.loads(respuesta.read().decode("utf-8"))
